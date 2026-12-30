@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/llama-agent-core",
+  "crates/llama-server",
+  "crates/llama-models",
+  "apps/llama-studio-gpui",
+]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+authors = ["David E. Lewis <lewisde@gmail.com>"]
+
+[workspace.dependencies]
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "fs"] }
+thiserror = "2"
+url = "2.5"
+libc = "0.2"

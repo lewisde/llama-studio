@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+
+# Local cargo home (used for offline builds in this workspace)
+/.cargo/
+
+# Logs
+*.log
+
+# Docs
+/Docs/
