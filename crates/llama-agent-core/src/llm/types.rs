@@ -12,14 +12,30 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    pub fn system(content: impl Into<String>) -> Self { Self::text("system", content) }
-    pub fn user(content: impl Into<String>) -> Self { Self::text("user", content) }
-    pub fn assistant(content: impl Into<String>) -> Self { Self::text("assistant", content) }
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::text("system", content)
+    }
+    pub fn user(content: impl Into<String>) -> Self {
+        Self::text("user", content)
+    }
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self::text("assistant", content)
+    }
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self { role: "tool".into(), content: Some(content.into()), tool_calls: None, tool_call_id: Some(tool_call_id.into()) }
+        Self {
+            role: "tool".into(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
+        }
     }
     fn text(role: &str, content: impl Into<String>) -> Self {
-        Self { role: role.into(), content: Some(content.into()), tool_calls: None, tool_call_id: None }
+        Self {
+            role: role.into(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: None,
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc;
 
@@ -12,7 +12,10 @@ use llama_agent_core::llm::types::ChatMessage;
 pub enum TranscriptItem {
     User(String),
     Assistant(String),
-    Reasoning { text: String, collapsed: bool },
+    Reasoning {
+        text: String,
+        collapsed: bool,
+    },
     Tool {
         name: String,
         summary: String,
@@ -22,7 +25,10 @@ pub enum TranscriptItem {
     },
     Status(String),
     Error(String),
-    Approval { command: String, cwd: Option<String> },
+    Approval {
+        command: String,
+        cwd: Option<String>,
+    },
 }
 
 pub fn transcript_item_text(item: &TranscriptItem) -> String {
@@ -30,8 +36,17 @@ pub fn transcript_item_text(item: &TranscriptItem) -> String {
         TranscriptItem::User(t) => format!("User:\n{t}"),
         TranscriptItem::Assistant(t) => format!("Assistant:\n{t}"),
         TranscriptItem::Reasoning { text, .. } => format!("Thinking:\n{text}"),
-        TranscriptItem::Tool { name, summary, output, ok, .. } => {
-            let mut s = format!("Tool {name} ({}): {summary}", if *ok { "ok" } else { "error" });
+        TranscriptItem::Tool {
+            name,
+            summary,
+            output,
+            ok,
+            ..
+        } => {
+            let mut s = format!(
+                "Tool {name} ({}): {summary}",
+                if *ok { "ok" } else { "error" }
+            );
             if !output.is_empty() {
                 s.push('\n');
                 s.push_str(output);
@@ -111,9 +126,15 @@ impl ChatViewState {
         // If interleaved blocks (reasoning/tool/status) were inserted after it, append
         // to that assistant block and move it to the end so live updates stay visible
         // at the bottom (and we never create per-delta assistant bubbles).
-        let last_user = self.items.iter().rposition(|i| matches!(i, TranscriptItem::User(_)));
+        let last_user = self
+            .items
+            .iter()
+            .rposition(|i| matches!(i, TranscriptItem::User(_)));
         let start = last_user.map(|i| i + 1).unwrap_or(0);
-        if let Some(rel) = self.items[start..].iter().rposition(|i| matches!(i, TranscriptItem::Assistant(_))) {
+        if let Some(rel) = self.items[start..]
+            .iter()
+            .rposition(|i| matches!(i, TranscriptItem::Assistant(_)))
+        {
             let idx = start + rel;
             if let Some(TranscriptItem::Assistant(s)) = self.items.get_mut(idx) {
                 s.push_str(delta);
@@ -125,7 +146,8 @@ impl ChatViewState {
             }
             return;
         }
-        self.items.push(TranscriptItem::Assistant(delta.to_string()));
+        self.items
+            .push(TranscriptItem::Assistant(delta.to_string()));
     }
 
     pub fn append_reasoning_delta(&mut self, delta: &str) {
@@ -137,9 +159,15 @@ impl ChatViewState {
             Some(TranscriptItem::Assistant(s)) if s.is_empty() => {
                 // If there's already a reasoning block in this turn, append to it
                 // (the empty assistant is just the placeholder after it).
-                let last_user = self.items.iter().rposition(|i| matches!(i, TranscriptItem::User(_)));
+                let last_user = self
+                    .items
+                    .iter()
+                    .rposition(|i| matches!(i, TranscriptItem::User(_)));
                 let start = last_user.map(|i| i + 1).unwrap_or(0);
-                if let Some(rel) = self.items[start..].iter().rposition(|i| matches!(i, TranscriptItem::Reasoning { .. })) {
+                if let Some(rel) = self.items[start..]
+                    .iter()
+                    .rposition(|i| matches!(i, TranscriptItem::Reasoning { .. }))
+                {
                     let idx = start + rel;
                     if let Some(TranscriptItem::Reasoning { text, .. }) = self.items.get_mut(idx) {
                         text.push_str(delta);
@@ -160,9 +188,15 @@ impl ChatViewState {
             Some(TranscriptItem::Assistant(_)) => {
                 // Interleaved reasoning/content: coalesce into the latest reasoning block
                 // in this turn to avoid per-token reasoning bubbles.
-                let last_user = self.items.iter().rposition(|i| matches!(i, TranscriptItem::User(_)));
+                let last_user = self
+                    .items
+                    .iter()
+                    .rposition(|i| matches!(i, TranscriptItem::User(_)));
                 let start = last_user.map(|i| i + 1).unwrap_or(0);
-                if let Some(rel) = self.items[start..].iter().rposition(|i| matches!(i, TranscriptItem::Reasoning { .. })) {
+                if let Some(rel) = self.items[start..]
+                    .iter()
+                    .rposition(|i| matches!(i, TranscriptItem::Reasoning { .. }))
+                {
                     let idx = start + rel;
                     if let Some(TranscriptItem::Reasoning { text, .. }) = self.items.get_mut(idx) {
                         text.push_str(delta);
@@ -188,7 +222,12 @@ impl ChatViewState {
         if text.is_empty() {
             return;
         }
-        if let Some(TranscriptItem::Assistant(s)) = self.items.iter_mut().rev().find(|i| matches!(i, TranscriptItem::Assistant(_))) {
+        if let Some(TranscriptItem::Assistant(s)) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|i| matches!(i, TranscriptItem::Assistant(_)))
+        {
             *s = text;
         } else {
             self.items.push(TranscriptItem::Assistant(text));

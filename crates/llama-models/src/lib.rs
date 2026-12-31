@@ -50,7 +50,10 @@ pub fn scan_hf_cache(cache_dir: &Path) -> Vec<ModelEntry> {
             };
             for file in files.flatten() {
                 let path = file.path();
-                let Some(filename) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string())
+                let Some(filename) = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
                 else {
                     continue;
                 };
@@ -68,7 +71,9 @@ pub fn scan_hf_cache(cache_dir: &Path) -> Vec<ModelEntry> {
                 }
 
                 let symlink_meta = std::fs::symlink_metadata(&path).ok();
-                let is_symlink = symlink_meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+                let is_symlink = symlink_meta
+                    .as_ref()
+                    .is_some_and(|m| m.file_type().is_symlink());
                 let target_meta = std::fs::metadata(&path).ok();
                 let broken_symlink = is_symlink && target_meta.is_none();
                 let size_bytes = target_meta.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -144,9 +149,15 @@ mod tests {
 
     #[test]
     fn parse_quant_ignores_model_family_names() {
-        assert_eq!(parse_quant("Qwen3-8B-Q4_K_M.gguf").as_deref(), Some("Q4_K_M"));
+        assert_eq!(
+            parse_quant("Qwen3-8B-Q4_K_M.gguf").as_deref(),
+            Some("Q4_K_M")
+        );
         assert_eq!(parse_quant("Qwen2.5-7B-Q8_0.gguf").as_deref(), Some("Q8_0"));
-        assert_eq!(parse_quant("Meta-Llama-3.1-8B-IQ4_XS.gguf").as_deref(), Some("IQ4_XS"));
+        assert_eq!(
+            parse_quant("Meta-Llama-3.1-8B-IQ4_XS.gguf").as_deref(),
+            Some("IQ4_XS")
+        );
         assert_eq!(parse_quant("model-F16.gguf").as_deref(), Some("F16"));
         assert_eq!(parse_quant("no-quant.gguf"), None);
     }
@@ -171,12 +182,18 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("mmproj")));
         assert!(!names.iter().any(|n| n.contains("00002-of-00002")));
 
-        let broken = models.iter().find(|m| m.filename.starts_with("broken-")).unwrap();
+        let broken = models
+            .iter()
+            .find(|m| m.filename.starts_with("broken-"))
+            .unwrap();
         assert!(!broken.complete);
         assert_eq!(broken.size_bytes, 0);
         assert_eq!(broken.quant.as_deref(), Some("Q4_0"));
 
-        let qwen = models.iter().find(|m| m.filename.starts_with("Qwen3")).unwrap();
+        let qwen = models
+            .iter()
+            .find(|m| m.filename.starts_with("Qwen3"))
+            .unwrap();
         assert_eq!(qwen.quant.as_deref(), Some("Q4_K_M"));
 
         let _ = std::fs::remove_dir_all(&base);

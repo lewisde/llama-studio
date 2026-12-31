@@ -33,7 +33,11 @@ pub struct SlotCache {
 
 impl Default for SlotCache {
     fn default() -> Self {
-        Self { save_dir: default_save_dir(), session_id: "default".into(), slot_id: 0 }
+        Self {
+            save_dir: default_save_dir(),
+            session_id: "default".into(),
+            slot_id: 0,
+        }
     }
 }
 
@@ -46,13 +50,15 @@ pub fn default_save_dir() -> PathBuf {
 
 fn http_client() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap_or_default()
-    }).clone()
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(60))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 fn unsupported_servers() -> &'static Mutex<HashSet<String>> {
@@ -63,7 +69,13 @@ fn unsupported_servers() -> &'static Mutex<HashSet<String>> {
 fn sanitize_part(s: &str, max_len: usize) -> String {
     let mut out: String = s
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(max_len)
         .collect();
     while out.starts_with('.') {
@@ -86,7 +98,11 @@ impl SlotCache {
     /// always valid under llama.cpp's `fs_validate_filename`.
     pub fn filename_for(&self, model: &str) -> String {
         let session = sanitize_part(&self.session_id, 40);
-        let session = if session.is_empty() { "default".to_string() } else { session };
+        let session = if session.is_empty() {
+            "default".to_string()
+        } else {
+            session
+        };
         let model_slug = sanitize_part(model, 24);
         let hash = fnv1a32(format!("{}\u{1f}{model}", self.session_id).as_bytes());
         format!("slot_{session}_{model_slug}_{hash:08x}.bin")
@@ -113,7 +129,10 @@ impl SlotCache {
     /// Whether this server has not already told us slot actions are unsupported.
     pub fn may_support_slots(&self, base_url: &str) -> bool {
         let root = Self::root_url(base_url);
-        !unsupported_servers().lock().unwrap_or_else(|e| e.into_inner()).contains(&root)
+        !unsupported_servers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&root)
     }
 
     fn note_result(root: &str, op: &str, status: reqwest::StatusCode, body: &str) {
@@ -123,16 +142,26 @@ impl SlotCache {
             || status.as_u16() == 501
             || lower.contains("does not support slots");
         if unsupported {
-            eprintln!("[llama-studio] slot {op} unsupported by server at {root} (HTTP {status}); disabling slot persistence for this server in this run");
-            unsupported_servers().lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string());
+            eprintln!(
+                "[llama-studio] slot {op} unsupported by server at {root} (HTTP {status}); disabling slot persistence for this server in this run"
+            );
+            unsupported_servers()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.to_string());
         } else {
-            eprintln!("[llama-studio] slot {op} failed at {root} (HTTP {status}): {}", msg.chars().take(200).collect::<String>());
+            eprintln!(
+                "[llama-studio] slot {op} failed at {root} (HTTP {status}): {}",
+                msg.chars().take(200).collect::<String>()
+            );
         }
     }
 
     /// Remove slot files older than `max_age` (bounded disk usage).
     pub fn cleanup(&self, max_age: Duration) {
-        let Ok(entries) = std::fs::read_dir(&self.save_dir) else { return };
+        let Ok(entries) = std::fs::read_dir(&self.save_dir) else {
+            return;
+        };
         let now = SystemTime::now();
         for entry in entries.flatten() {
             let path = entry.path();
@@ -140,8 +169,14 @@ impl SlotCache {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            let Ok(modified) = meta.modified() else { continue };
-            if now.duration_since(modified).map(|age| age > max_age).unwrap_or(false) {
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if now
+                .duration_since(modified)
+                .map(|age| age > max_age)
+                .unwrap_or(false)
+            {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -176,7 +211,9 @@ impl SlotCache {
                 false
             }
             Err(err) => {
-                eprintln!("[llama-studio] slot restore request failed (best-effort, ignoring): {err}");
+                eprintln!(
+                    "[llama-studio] slot restore request failed (best-effort, ignoring): {err}"
+                );
                 false
             }
         }
@@ -188,7 +225,10 @@ impl SlotCache {
             return false;
         }
         if tokio::fs::create_dir_all(&self.save_dir).await.is_err() {
-            eprintln!("[llama-studio] could not create slot save dir {}", self.save_dir.display());
+            eprintln!(
+                "[llama-studio] could not create slot save dir {}",
+                self.save_dir.display()
+            );
             return false;
         }
         let filename = self.filename_for(model);
@@ -224,7 +264,11 @@ mod tests {
 
     #[test]
     fn filenames_are_bare_valid_and_model_specific() {
-        let cache = SlotCache { save_dir: PathBuf::from("/tmp/x"), session_id: "../bad session/id".into(), slot_id: 0 };
+        let cache = SlotCache {
+            save_dir: PathBuf::from("/tmp/x"),
+            session_id: "../bad session/id".into(),
+            slot_id: 0,
+        };
         let a = cache.filename_for("org/Qwen3-8B-Q4_K_M");
         let b = cache.filename_for("other/model");
         assert!(!a.contains('/') && !a.contains('\\') && !a.contains(".."));
@@ -233,6 +277,9 @@ mod tests {
         assert_ne!(a, b);
         // Same inputs are deterministic across calls.
         assert_eq!(a, cache.filename_for("org/Qwen3-8B-Q4_K_M"));
-        assert_eq!(cache.slot_file("m").parent(), Some(cache.save_dir.as_path()));
+        assert_eq!(
+            cache.slot_file("m").parent(),
+            Some(cache.save_dir.as_path())
+        );
     }
 }

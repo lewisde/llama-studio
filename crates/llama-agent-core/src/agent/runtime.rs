@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
@@ -57,9 +57,23 @@ pub enum AgentEvent {
     AssistantDelta(String),
     ReasoningDelta(String),
     AssistantMessage(String),
-    ToolStarted { id: String, name: String, arguments: String },
-    ToolFinished { id: String, name: String, ok: bool, summary: String, output: String },
-    ApprovalRequested { id: String, command: String, cwd: Option<String> },
+    ToolStarted {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    ToolFinished {
+        id: String,
+        name: String,
+        ok: bool,
+        summary: String,
+        output: String,
+    },
+    ApprovalRequested {
+        id: String,
+        command: String,
+        cwd: Option<String>,
+    },
     /// Generation timing for one streamed step (server timings preferred).
     StepTiming {
         eval_ms: u64,
@@ -120,24 +134,40 @@ impl AgentRuntime {
                 let _ = cache.restore(&base_url, &model).await;
             }
 
-            let result = run_turn(llm.clone(), config, input, turn_id, cancel.clone(), approvals, &mut tx).await;
+            let result = run_turn(
+                llm.clone(),
+                config,
+                input,
+                turn_id,
+                cancel.clone(),
+                approvals,
+                &mut tx,
+            )
+            .await;
 
             match result {
-                Ok(TurnOutcome { history, cancelled: false }) => {
+                Ok(TurnOutcome {
+                    history,
+                    cancelled: false,
+                }) => {
                     let _ = tx.send(AgentEvent::History(history)).await;
                     let _ = tx.send(AgentEvent::Done).await;
                     // Save after Done so the UI never waits on slot persistence.
                     if !cancel.load(Ordering::Relaxed)
-                        && let Some(cache) = &slot_cache {
-                            let cache = cache.clone();
-                            let base_url = base_url.clone();
-                            let model = model.clone();
-                            tokio::spawn(async move {
-                                let _ = cache.save(&base_url, &model).await;
-                            });
-                        }
+                        && let Some(cache) = &slot_cache
+                    {
+                        let cache = cache.clone();
+                        let base_url = base_url.clone();
+                        let model = model.clone();
+                        tokio::spawn(async move {
+                            let _ = cache.save(&base_url, &model).await;
+                        });
+                    }
                 }
-                Ok(TurnOutcome { history, cancelled: true }) => {
+                Ok(TurnOutcome {
+                    history,
+                    cancelled: true,
+                }) => {
                     let _ = tx.send(AgentEvent::History(history)).await;
                     let _ = tx.send(AgentEvent::Done).await;
                 }
@@ -166,7 +196,10 @@ struct TurnError {
 
 impl TurnError {
     fn new(message: impl Into<String>, history: Vec<ChatMessage>) -> Self {
-        Self { message: message.into(), history }
+        Self {
+            message: message.into(),
+            history,
+        }
     }
 }
 
@@ -194,7 +227,10 @@ async fn run_turn(
 
     for step in 0..config.max_steps.max(1) {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(TurnOutcome { history: original_history, cancelled: true });
+            return Ok(TurnOutcome {
+                history: original_history,
+                cancelled: true,
+            });
         }
         config = snapshot(&live);
         let tool_defs = tools::tool_definitions(config.shell_posture, config.web_posture);
@@ -212,7 +248,10 @@ async fn run_turn(
         loop {
             if cancel.load(Ordering::Relaxed) {
                 handle.abort();
-                return Ok(TurnOutcome { history: original_history, cancelled: true });
+                return Ok(TurnOutcome {
+                    history: original_history,
+                    cancelled: true,
+                });
             }
             let next = tokio::select! {
                 biased;
@@ -237,15 +276,17 @@ async fn run_turn(
                     timings = chunk.timings.or(timings);
                     for choice in &chunk.choices {
                         if let Some(reasoning) = &choice.delta.reasoning_content
-                            && !reasoning.is_empty() {
-                                first_activity_at.get_or_insert_with(Instant::now);
-                                let _ = tx.send(AgentEvent::ReasoningDelta(reasoning.clone())).await;
-                            }
+                            && !reasoning.is_empty()
+                        {
+                            first_activity_at.get_or_insert_with(Instant::now);
+                            let _ = tx.send(AgentEvent::ReasoningDelta(reasoning.clone())).await;
+                        }
                         if let Some(content) = &choice.delta.content
-                            && !content.is_empty() {
-                                first_activity_at.get_or_insert_with(Instant::now);
-                                let _ = tx.send(AgentEvent::AssistantDelta(content.clone())).await;
-                            }
+                            && !content.is_empty()
+                        {
+                            first_activity_at.get_or_insert_with(Instant::now);
+                            let _ = tx.send(AgentEvent::AssistantDelta(content.clone())).await;
+                        }
                         if choice.delta.tool_calls.is_some() {
                             first_activity_at.get_or_insert_with(Instant::now);
                         }
@@ -257,7 +298,10 @@ async fn run_turn(
                     break;
                 }
                 SseEvent::Malformed(line) => {
-                    eprintln!("[llama-studio] ignoring malformed SSE line: {}", line.chars().take(200).collect::<String>());
+                    eprintln!(
+                        "[llama-studio] ignoring malformed SSE line: {}",
+                        line.chars().take(200).collect::<String>()
+                    );
                 }
                 SseEvent::Error(msg) => {
                     stream_error = Some(msg);
@@ -275,30 +319,40 @@ async fn run_turn(
             } else {
                 original_history.clone()
             };
-            return Ok(TurnOutcome { history, cancelled: true });
+            return Ok(TurnOutcome {
+                history,
+                cancelled: true,
+            });
         }
         if let Some(msg) = stream_error {
             let history = rollback_or_preserve(&original_history, &messages, tool_exchange_started);
-            return Err(TurnError::new(format!("{msg}\n\n(context preserved: your message was kept; retry when the server/model is ready)"), history));
+            return Err(TurnError::new(
+                format!(
+                    "{msg}\n\n(context preserved: your message was kept; retry when the server/model is ready)"
+                ),
+                history,
+            ));
         }
-        if !saw_any && acc.text.is_empty() && acc.reasoning.is_empty() && acc.tool_calls.is_empty() {
+        if !saw_any && acc.text.is_empty() && acc.reasoning.is_empty() && acc.tool_calls.is_empty()
+        {
             let history = rollback_or_preserve(&original_history, &messages, tool_exchange_started);
             return Err(TurnError::new("model returned no output\n\n(context preserved: your message was kept; retry when the server/model is ready)".to_string(), history));
         }
         // A stream that ended without [DONE]/finish_reason is treated as an error by
         // the client now, but keep a defensive check here too.
-        if !saw_done && acc.finish_reason.is_none() && saw_any && acc.tool_calls.is_empty() && acc.text.is_empty() {
+        if !saw_done
+            && acc.finish_reason.is_none()
+            && saw_any
+            && acc.tool_calls.is_empty()
+            && acc.text.is_empty()
+        {
             let history = rollback_or_preserve(&original_history, &messages, tool_exchange_started);
             return Err(TurnError::new("model stream ended unexpectedly before producing output\n\n(context preserved: your message was kept; retry when the server/model is ready)".to_string(), history));
         }
 
         if saw_any {
-            let (eval_ms, tokens_per_sec, completion_tokens, prompt_tokens) = timing_from(
-                timings,
-                usage,
-                stream_start,
-                first_activity_at,
-            );
+            let (eval_ms, tokens_per_sec, completion_tokens, prompt_tokens) =
+                timing_from(timings, usage, stream_start, first_activity_at);
             let _ = tx
                 .send(AgentEvent::StepTiming {
                     eval_ms,
@@ -311,7 +365,11 @@ async fn run_turn(
 
         let tool_calls = normalized_tool_calls(&acc, turn_id, step);
         if !tool_calls.is_empty() {
-            let assistant_content = if acc.text.is_empty() { None } else { Some(acc.text.clone()) };
+            let assistant_content = if acc.text.is_empty() {
+                None
+            } else {
+                Some(acc.text.clone())
+            };
             messages.push(ChatMessage {
                 role: "assistant".into(),
                 content: assistant_content,
@@ -324,7 +382,10 @@ async fn run_turn(
                 if cancel.load(Ordering::Relaxed) {
                     let mut repaired = messages.clone();
                     repair_dangling_tool_calls(&mut repaired);
-                    return Ok(TurnOutcome { history: committed_history(&repaired), cancelled: true });
+                    return Ok(TurnOutcome {
+                        history: committed_history(&repaired),
+                        cancelled: true,
+                    });
                 }
                 let id = call.id.clone();
                 let name = call.function.name.clone();
@@ -368,11 +429,20 @@ async fn run_turn(
                     Err(ToolExecError::Cancelled) => {
                         let mut repaired = messages.clone();
                         repair_dangling_tool_calls(&mut repaired);
-                        return Ok(TurnOutcome { history: committed_history(&repaired), cancelled: true });
+                        return Ok(TurnOutcome {
+                            history: committed_history(&repaired),
+                            cancelled: true,
+                        });
                     }
                     Err(ToolExecError::Fatal(msg)) => {
                         // Preserve completed tool exchange; append an error result for this tool so history stays well-formed.
-                        messages.push(ChatMessage::tool_result(id.clone(), truncate_for_model(&format!("error: {msg}"), config.max_tool_output_chars)));
+                        messages.push(ChatMessage::tool_result(
+                            id.clone(),
+                            truncate_for_model(
+                                &format!("error: {msg}"),
+                                config.max_tool_output_chars,
+                            ),
+                        ));
                         return Err(TurnError::new(msg, committed_history(&messages)));
                     }
                 }
@@ -395,7 +465,10 @@ async fn run_turn(
                 tool_calls: Some(vec![ToolCall {
                     id: id.clone(),
                     kind: "function".into(),
-                    function: FunctionCall { name: name.clone(), arguments: arguments.clone() },
+                    function: FunctionCall {
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    },
                 }]),
                 tool_call_id: None,
             });
@@ -429,13 +502,22 @@ async fn run_turn(
                             output: r.content.clone(),
                         })
                         .await;
-                    messages.push(ChatMessage::tool_result(id, truncate_for_model(&r.content, config.max_tool_output_chars)));
+                    messages.push(ChatMessage::tool_result(
+                        id,
+                        truncate_for_model(&r.content, config.max_tool_output_chars),
+                    ));
                 }
                 Err(ToolExecError::Cancelled) => {
-                    return Ok(TurnOutcome { history: committed_history(&messages), cancelled: true });
+                    return Ok(TurnOutcome {
+                        history: committed_history(&messages),
+                        cancelled: true,
+                    });
                 }
                 Err(ToolExecError::Fatal(msg)) => {
-                    messages.push(ChatMessage::tool_result(id.clone(), truncate_for_model(&format!("error: {msg}"), config.max_tool_output_chars)));
+                    messages.push(ChatMessage::tool_result(
+                        id.clone(),
+                        truncate_for_model(&format!("error: {msg}"), config.max_tool_output_chars),
+                    ));
                     return Err(TurnError::new(msg, committed_history(&messages)));
                 }
             }
@@ -448,18 +530,29 @@ async fn run_turn(
         } else if !acc.reasoning.trim().is_empty() {
             // Thinking-only response with no visible content.
             let fallback = "(model produced reasoning but no final answer)".to_string();
-            let _ = tx.send(AgentEvent::AssistantMessage(fallback.clone())).await;
+            let _ = tx
+                .send(AgentEvent::AssistantMessage(fallback.clone()))
+                .await;
             messages.push(ChatMessage::assistant(fallback));
             // Commit history including the synthetic assistant message.
             let committed = committed_history(&messages);
-            return Ok(TurnOutcome { history: committed, cancelled: false });
+            return Ok(TurnOutcome {
+                history: committed,
+                cancelled: false,
+            });
         } else {
             let history = rollback_or_preserve(&original_history, &messages, tool_exchange_started);
-            return Err(TurnError::new("model returned no final answer".to_string(), history));
+            return Err(TurnError::new(
+                "model returned no final answer".to_string(),
+                history,
+            ));
         }
         messages.push(ChatMessage::assistant(text));
         let committed = committed_history(&messages);
-        return Ok(TurnOutcome { history: committed, cancelled: false });
+        return Ok(TurnOutcome {
+            history: committed,
+            cancelled: false,
+        });
     }
 
     Err(TurnError::new(
@@ -479,7 +572,11 @@ fn committed_history(messages: &[ChatMessage]) -> Vec<ChatMessage> {
 
 /// Preserve progress whenever history is well-formed. If a tool exchange was interrupted
 /// mid-batch, synthesize error results for missing tool calls so context is retained.
-fn rollback_or_preserve(original_history: &[ChatMessage], messages: &[ChatMessage], tool_exchange_started: bool) -> Vec<ChatMessage> {
+fn rollback_or_preserve(
+    original_history: &[ChatMessage],
+    messages: &[ChatMessage],
+    tool_exchange_started: bool,
+) -> Vec<ChatMessage> {
     if !tool_exchange_started {
         return committed_history(messages);
     }
@@ -497,10 +594,12 @@ fn rollback_or_preserve(original_history: &[ChatMessage], messages: &[ChatMessag
 fn repair_dangling_tool_calls(messages: &mut Vec<ChatMessage>) {
     // Find the last assistant message that contains tool_calls and ensure every id has a tool result.
     let Some((assistant_idx, tool_ids)) = messages.iter().enumerate().rev().find_map(|(i, m)| {
-        if m.role == "assistant" {
-            if let Some(calls) = &m.tool_calls {
-                let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
-                if !ids.is_empty() { return Some((i, ids)); }
+        if m.role == "assistant"
+            && let Some(calls) = &m.tool_calls
+        {
+            let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
+            if !ids.is_empty() {
+                return Some((i, ids));
             }
         }
         None
@@ -509,15 +608,18 @@ fn repair_dangling_tool_calls(messages: &mut Vec<ChatMessage>) {
     };
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for m in messages.iter().skip(assistant_idx + 1) {
-        if m.role == "tool" {
-            if let Some(id) = &m.tool_call_id {
-                seen.insert(id.clone());
-            }
+        if m.role == "tool"
+            && let Some(id) = &m.tool_call_id
+        {
+            seen.insert(id.clone());
         }
     }
     for id in tool_ids {
         if !seen.contains(&id) {
-            messages.push(ChatMessage::tool_result(id, "error: tool execution interrupted before result was produced".to_string()));
+            messages.push(ChatMessage::tool_result(
+                id,
+                "error: tool execution interrupted before result was produced".to_string(),
+            ));
         }
     }
 }
@@ -529,7 +631,11 @@ fn timing_from(
     first_activity_at: Option<Instant>,
 ) -> (u64, Option<f64>, Option<u32>, Option<u32>) {
     if let Some(t) = timings {
-        let eval_ms = if t.predicted_ms > 0.0 { t.predicted_ms.round() as u64 } else { 0 };
+        let eval_ms = if t.predicted_ms > 0.0 {
+            t.predicted_ms.round() as u64
+        } else {
+            0
+        };
         let tps = if t.predicted_per_second > 0.0 {
             Some(t.predicted_per_second)
         } else if t.predicted_n > 0 && t.predicted_ms > 0.0 {
@@ -537,12 +643,22 @@ fn timing_from(
         } else {
             None
         };
-        let completion = if t.predicted_n > 0 { Some(t.predicted_n) } else { usage.map(|u| u.completion_tokens) };
-        let prompt = if t.prompt_n > 0 { Some(t.prompt_n) } else { usage.map(|u| u.prompt_tokens) };
+        let completion = if t.predicted_n > 0 {
+            Some(t.predicted_n)
+        } else {
+            usage.map(|u| u.completion_tokens)
+        };
+        let prompt = if t.prompt_n > 0 {
+            Some(t.prompt_n)
+        } else {
+            usage.map(|u| u.prompt_tokens)
+        };
         return (eval_ms, tps, completion, prompt);
     }
     let eval_start = first_activity_at.unwrap_or(stream_start);
-    let eval_ms = Instant::now().saturating_duration_since(eval_start).as_millis() as u64;
+    let eval_ms = Instant::now()
+        .saturating_duration_since(eval_start)
+        .as_millis() as u64;
     let completion_tokens = usage.map(|u| u.completion_tokens);
     let prompt_tokens = usage.map(|u| u.prompt_tokens);
     let tokens_per_sec = usage
@@ -551,7 +667,11 @@ fn timing_from(
     (eval_ms, tokens_per_sec, completion_tokens, prompt_tokens)
 }
 
-fn normalized_tool_calls(acc: &crate::llm::stream::StreamAccumulator, turn_id: u64, step: usize) -> Vec<ToolCall> {
+fn normalized_tool_calls(
+    acc: &crate::llm::stream::StreamAccumulator,
+    turn_id: u64,
+    step: usize,
+) -> Vec<ToolCall> {
     let mut out = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
     for (i, c) in acc.tool_calls.iter().enumerate() {
@@ -590,7 +710,13 @@ fn normalized_tool_calls(acc: &crate::llm::stream::StreamAccumulator, turn_id: u
 fn sanitize_id_part(s: &str) -> String {
     let mut out: String = s
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(40)
         .collect();
     if out.is_empty() {
@@ -656,12 +782,20 @@ async fn execute_tool_call(
                             if cancel.load(Ordering::Relaxed) {
                                 return Err(ToolExecError::Cancelled);
                             }
-                            return Err(ToolExecError::Fatal("approval channel closed before a decision was received".into()));
+                            return Err(ToolExecError::Fatal(
+                                "approval channel closed before a decision was received".into(),
+                            ));
                         }
                     }
                 }
             }
-            Ok(tools::shell::run_with_cancel(arguments, workspace_root, config.shell_sandbox, Some(cancel.as_ref())).await)
+            Ok(tools::shell::run_with_cancel(
+                arguments,
+                workspace_root,
+                config.shell_sandbox,
+                Some(cancel.as_ref()),
+            )
+            .await)
         }
         "web_search" => {
             if config.web_posture != WebPosture::Search {
@@ -684,6 +818,60 @@ async fn execute_tool_call(
                 });
             }
             Ok(tools::web::fetch(arguments).await)
+        }
+        "restart_server" => {
+            let reason = parse_restart_reason(arguments);
+            let command = if reason.is_empty() {
+                "Restart managed llama-server/router".to_string()
+            } else {
+                format!("Restart managed llama-server/router ({reason})")
+            };
+            // Always gated: ask for permission each time (no bypass lock/posture).
+            let approval_id = format!("restart_server:{id}");
+            let _ = tx
+                .send(AgentEvent::ApprovalRequested {
+                    id: approval_id.clone(),
+                    command,
+                    cwd: None,
+                })
+                .await;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(ToolExecError::Cancelled);
+                }
+                let msg = tokio::select! {
+                    biased;
+                    _ = wait_cancel_flag(cancel) => None,
+                    m = approvals.next() => m,
+                };
+                match msg {
+                    Some((approved_id, approved)) if approved_id == approval_id => {
+                        if !approved {
+                            return Ok(tools::ToolResult {
+                                ok: false,
+                                name: name.into(),
+                                summary: "restart_server: rejected by user".into(),
+                                content: "error: user rejected llama-server restart".into(),
+                            });
+                        }
+                        return Ok(tools::ToolResult {
+                            ok: true,
+                            name: name.into(),
+                            summary: "restart_server: approved".into(),
+                            content: "llama-server restart approved by user. The app will restart the managed server.".into(),
+                        });
+                    }
+                    Some(_) => continue,
+                    None => {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(ToolExecError::Cancelled);
+                        }
+                        return Err(ToolExecError::Fatal(
+                            "approval channel closed before a decision was received".into(),
+                        ));
+                    }
+                }
+            }
         }
         other => Ok(tools::ToolResult {
             ok: false,
@@ -710,9 +898,22 @@ async fn wait_cancel_flag(cancel: &AtomicBool) {
 
 fn parse_shell_command(arguments: &str) -> (String, Option<String>) {
     let v: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
-    let command = v.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let command = v
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let cwd = v.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
     (command, cwd)
+}
+
+fn parse_restart_reason(arguments: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+    v.get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn truncate_for_model(s: &str, max_chars: usize) -> String {

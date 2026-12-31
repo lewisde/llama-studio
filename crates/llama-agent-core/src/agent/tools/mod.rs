@@ -94,5 +94,20 @@ pub fn tool_definitions(shell: ShellPosture, web: WebPosture) -> Vec<ToolDefinit
             });
         }
     }
+    tools.push(ToolDefinition {
+        kind: "function".into(),
+        function: ToolFunction {
+            name: "restart_server".into(),
+            description: "Request a restart of the managed local llama-server/router. This is gated: the user must approve each request. Use only when the server is stuck, misconfigured, or needs reload after config/model changes.".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "reason": {"type": "string", "description": "Short reason for the restart request (shown to the user)."}
+                },
+                "required": [],
+                "additionalProperties": false
+            }),
+        },
+    });
     tools
 }

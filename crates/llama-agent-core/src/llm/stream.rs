@@ -125,7 +125,9 @@ impl SseParser {
         if self.buffer.len() > MAX_LINE_BYTES {
             let dropped = std::mem::take(&mut self.buffer).len();
             self.data_lines.clear();
-            events.push(SseEvent::Malformed(format!("SSE line exceeded {MAX_LINE_BYTES} bytes ({dropped} buffered); dropped")));
+            events.push(SseEvent::Malformed(format!(
+                "SSE line exceeded {MAX_LINE_BYTES} bytes ({dropped} buffered); dropped"
+            )));
         }
         events
     }
@@ -158,12 +160,15 @@ impl SseParser {
         }
         if let Some(value) = text.strip_prefix("data:") {
             // Per SSE spec, strip a single optional leading space after `data:`.
-            self.data_lines.push(value.strip_prefix(' ').unwrap_or(value).to_string());
+            self.data_lines
+                .push(value.strip_prefix(' ').unwrap_or(value).to_string());
         }
         // Ignore other SSE fields (`event:`, `id:`, `retry:`).
     }
 
-    pub fn is_done(&self) -> bool { self.done }
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -184,7 +189,9 @@ pub struct AccumulatedToolCall {
 impl StreamAccumulator {
     pub fn apply(&mut self, chunk: &StreamChunk) {
         for choice in &chunk.choices {
-            if let Some(reason) = &choice.finish_reason && !reason.is_empty() {
+            if let Some(reason) = &choice.finish_reason
+                && !reason.is_empty()
+            {
                 self.finish_reason = Some(reason.clone());
             }
             if let Some(reasoning) = &choice.delta.reasoning_content {
@@ -193,17 +200,29 @@ impl StreamAccumulator {
             if let Some(content) = &choice.delta.content {
                 self.text.push_str(content);
             }
-            let Some(calls) = &choice.delta.tool_calls else { continue; };
+            let Some(calls) = &choice.delta.tool_calls else {
+                continue;
+            };
             for call in calls {
-                if call.index > 256 { continue; }
+                if call.index > 256 {
+                    continue;
+                }
                 while self.tool_calls.len() <= call.index {
                     self.tool_calls.push(AccumulatedToolCall::default());
                 }
                 let slot = &mut self.tool_calls[call.index];
-                if let Some(id) = &call.id && slot.id.is_empty() { slot.id.push_str(id); }
+                if let Some(id) = &call.id
+                    && slot.id.is_empty()
+                {
+                    slot.id.push_str(id);
+                }
                 if let Some(function) = &call.function {
-                    if let Some(name) = &function.name { slot.name.push_str(name); }
-                    if let Some(arguments) = &function.arguments { slot.arguments.push_str(arguments); }
+                    if let Some(name) = &function.name {
+                        slot.name.push_str(name);
+                    }
+                    if let Some(arguments) = &function.arguments {
+                        slot.arguments.push_str(arguments);
+                    }
                 }
             }
         }
@@ -211,7 +230,10 @@ impl StreamAccumulator {
 
     /// Tool calls with an actual function name (drops sparse index placeholders).
     pub fn non_empty_tool_calls(&self) -> Vec<&AccumulatedToolCall> {
-        self.tool_calls.iter().filter(|c| !c.name.trim().is_empty()).collect()
+        self.tool_calls
+            .iter()
+            .filter(|c| !c.name.trim().is_empty())
+            .collect()
     }
 }
 
@@ -241,7 +263,8 @@ mod tests {
     #[test]
     fn handles_multi_line_data_events() {
         let mut parser = SseParser::default();
-        let events = parser.push(b"data: {\"choices\":[{\"delta\":{\"con\ndata: tent\":\"x\"}}]}\n\n");
+        let events =
+            parser.push(b"data: {\"choices\":[{\"delta\":{\"con\ndata: tent\":\"x\"}}]}\n\n");
         // Joining data lines with '\n' must still be invalid JSON inside string; use whitespace split point instead.
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0], SseEvent::Malformed(_)));
@@ -259,8 +282,13 @@ mod tests {
         let json = r#"{"choices":[{"delta":{"reasoning_content":"think"},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":3},"timings":{"prompt_n":5,"prompt_ms":10.0,"prompt_per_second":500.0,"predicted_n":3,"predicted_ms":30.0,"predicted_per_second":100.0}}"#;
         let mut parser = SseParser::default();
         let events = parser.push(format!("data: {json}\n\n").as_bytes());
-        let SseEvent::Chunk(chunk) = &events[0] else { panic!("expected chunk"); };
-        assert_eq!(chunk.choices[0].delta.reasoning_content.as_deref(), Some("think"));
+        let SseEvent::Chunk(chunk) = &events[0] else {
+            panic!("expected chunk");
+        };
+        assert_eq!(
+            chunk.choices[0].delta.reasoning_content.as_deref(),
+            Some("think")
+        );
         assert!((chunk.timings.unwrap().predicted_per_second - 100.0).abs() < f64::EPSILON);
 
         let mut acc = StreamAccumulator::default();

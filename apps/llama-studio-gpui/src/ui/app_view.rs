@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
-use gpui::*;
 use gpui::prelude::FluentBuilder;
+use gpui::*;
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::select::{Select, SelectEvent, SelectState};
@@ -24,13 +24,33 @@ struct PersistedChatState {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum PersistedTranscriptItem {
-    User { text: String },
-    Assistant { text: String },
-    Reasoning { text: String, collapsed: bool },
-    Tool { name: String, summary: String, output: String, ok: bool, collapsed: bool },
-    Status { text: String },
-    Error { text: String },
-    Approval { command: String, cwd: Option<String> },
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+        collapsed: bool,
+    },
+    Tool {
+        name: String,
+        summary: String,
+        output: String,
+        ok: bool,
+        collapsed: bool,
+    },
+    Status {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
+    Approval {
+        command: String,
+        cwd: Option<String>,
+    },
 }
 
 impl From<&TranscriptItem> for PersistedTranscriptItem {
@@ -38,11 +58,29 @@ impl From<&TranscriptItem> for PersistedTranscriptItem {
         match item {
             TranscriptItem::User(text) => Self::User { text: text.clone() },
             TranscriptItem::Assistant(text) => Self::Assistant { text: text.clone() },
-            TranscriptItem::Reasoning { text, collapsed } => Self::Reasoning { text: text.clone(), collapsed: *collapsed },
-            TranscriptItem::Tool { name, summary, output, ok, collapsed } => Self::Tool { name: name.clone(), summary: summary.clone(), output: output.clone(), ok: *ok, collapsed: *collapsed },
+            TranscriptItem::Reasoning { text, collapsed } => Self::Reasoning {
+                text: text.clone(),
+                collapsed: *collapsed,
+            },
+            TranscriptItem::Tool {
+                name,
+                summary,
+                output,
+                ok,
+                collapsed,
+            } => Self::Tool {
+                name: name.clone(),
+                summary: summary.clone(),
+                output: output.clone(),
+                ok: *ok,
+                collapsed: *collapsed,
+            },
             TranscriptItem::Status(text) => Self::Status { text: text.clone() },
             TranscriptItem::Error(text) => Self::Error { text: text.clone() },
-            TranscriptItem::Approval { command, cwd } => Self::Approval { command: command.clone(), cwd: cwd.clone() },
+            TranscriptItem::Approval { command, cwd } => Self::Approval {
+                command: command.clone(),
+                cwd: cwd.clone(),
+            },
         }
     }
 }
@@ -52,8 +90,22 @@ impl From<PersistedTranscriptItem> for TranscriptItem {
         match item {
             PersistedTranscriptItem::User { text } => Self::User(text),
             PersistedTranscriptItem::Assistant { text } => Self::Assistant(text),
-            PersistedTranscriptItem::Reasoning { text, collapsed } => Self::Reasoning { text, collapsed },
-            PersistedTranscriptItem::Tool { name, summary, output, ok, collapsed } => Self::Tool { name, summary, output, ok, collapsed },
+            PersistedTranscriptItem::Reasoning { text, collapsed } => {
+                Self::Reasoning { text, collapsed }
+            }
+            PersistedTranscriptItem::Tool {
+                name,
+                summary,
+                output,
+                ok,
+                collapsed,
+            } => Self::Tool {
+                name,
+                summary,
+                output,
+                ok,
+                collapsed,
+            },
             PersistedTranscriptItem::Status { text } => Self::Status(text),
             PersistedTranscriptItem::Error { text } => Self::Error(text),
             PersistedTranscriptItem::Approval { command, cwd } => Self::Approval { command, cwd },
@@ -65,9 +117,18 @@ fn play_chime() {
     std::thread::spawn(|| {
         let candidates: &[(&str, &[&str])] = &[
             ("canberra-gtk-play", &["-i", "message-new-instant"]),
-            ("paplay", &["/usr/share/sounds/freedesktop/stereo/message.oga"]),
-            ("pw-play", &["/usr/share/sounds/freedesktop/stereo/message.oga"]),
-            ("aplay", &["/usr/share/sounds/freedesktop/stereo/message.wav"]),
+            (
+                "paplay",
+                &["/usr/share/sounds/freedesktop/stereo/message.oga"],
+            ),
+            (
+                "pw-play",
+                &["/usr/share/sounds/freedesktop/stereo/message.oga"],
+            ),
+            (
+                "aplay",
+                &["/usr/share/sounds/freedesktop/stereo/message.wav"],
+            ),
         ];
         for (cmd, args) in candidates {
             let Ok(status) = std::process::Command::new(cmd)
@@ -101,6 +162,8 @@ pub struct LlamaStudioApp {
     follow_transcript_bottom: bool,
     /// Last turn id seen by the UI event pump.
     active_turn_id: u64,
+    /// Restart requested by the agent and approved by the user, deferred until turn end.
+    pending_server_restart: bool,
 }
 
 impl Drop for LlamaStudioApp {
@@ -131,7 +194,12 @@ impl LlamaStudioApp {
         }
         let state = PersistedChatState {
             history: self.chat.history.clone(),
-            items: self.chat.items.iter().map(PersistedTranscriptItem::from).collect(),
+            items: self
+                .chat
+                .items
+                .iter()
+                .map(PersistedTranscriptItem::from)
+                .collect(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
             let _ = std::fs::write(path, bytes);
@@ -170,11 +238,15 @@ impl LlamaStudioApp {
             s
         });
 
-        cx.subscribe_in(&input, window, |this, _input, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.send(window, cx);
-            }
-        })
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.send(window, cx);
+                }
+            },
+        )
         .detach();
 
         let config_handle = Arc::new(Mutex::new(AgentConfig {
@@ -185,7 +257,11 @@ impl LlamaStudioApp {
             shell_sandbox: settings.shell_sandbox,
             searxng_base_url: {
                 let url = settings.searxng_base_url.trim();
-                if url.is_empty() { None } else { Some(url.to_string()) }
+                if url.is_empty() {
+                    None
+                } else {
+                    Some(url.to_string())
+                }
             },
             // Single conversation per app run; stable id maps to one slot file.
             slot_cache: Some(llama_agent_core::llm::slots::SlotCache {
@@ -216,6 +292,7 @@ impl LlamaStudioApp {
             transcript_scroll: ScrollHandle::new(),
             follow_transcript_bottom: true,
             active_turn_id: 0,
+            pending_server_restart: false,
         }
     }
 
@@ -240,7 +317,11 @@ impl LlamaStudioApp {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .shell_sandbox = self.settings.shell_sandbox;
-        let state = if self.settings.shell_sandbox { "enforced" } else { "disabled" };
+        let state = if self.settings.shell_sandbox {
+            "enforced"
+        } else {
+            "disabled"
+        };
         self.chat
             .items
             .push(TranscriptItem::Status(format!("Shell sandbox: {state}")));
@@ -259,7 +340,9 @@ impl LlamaStudioApp {
         self.chat.items.push(TranscriptItem::Status(format!(
             "Web posture: {}{}",
             self.settings.web_posture.label(),
-            if self.settings.web_posture == WebPosture::Search && self.settings.searxng_base_url.trim().is_empty() {
+            if self.settings.web_posture == WebPosture::Search
+                && self.settings.searxng_base_url.trim().is_empty()
+            {
                 " (set SearXNG URL)"
             } else {
                 ""
@@ -271,8 +354,25 @@ impl LlamaStudioApp {
     /// configured port. Then poll `/health` and refresh models.
     pub fn start_managed_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = llama_server::RouterConfig::default();
+        self.start_or_attach_server(window, cx, cfg, false);
+    }
 
-        if llama_server::port_in_use(&cfg.host, cfg.port) {
+    fn start_or_attach_server(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cfg: llama_server::RouterConfig,
+        force_restart: bool,
+    ) {
+        if force_restart {
+            if let Some(mut proc) = self.server_proc.take() {
+                self.chat.items.push(TranscriptItem::Status(format!(
+                    "Stopping managed llama-server (pid {})...",
+                    proc.pid()
+                )));
+                proc.kill();
+            }
+        } else if llama_server::port_in_use(&cfg.host, cfg.port) {
             let msg = if llama_server::is_healthy(&cfg.host, cfg.port) {
                 format!("Using existing llama-server at {}:{}.", cfg.host, cfg.port)
             } else {
@@ -284,7 +384,8 @@ impl LlamaStudioApp {
             eprintln!("[llama-studio] {msg}");
             self.chat.items.push(TranscriptItem::Status(msg));
             let url = format!("http://{}:{}/v1", cfg.host, cfg.port);
-            self.server_input.update(cx, |input, cx| input.set_value(url, window, cx));
+            self.server_input
+                .update(cx, |input, cx| input.set_value(url, window, cx));
             cx.notify();
             self.refresh_models(window, cx);
             return;
@@ -314,12 +415,17 @@ impl LlamaStudioApp {
             }
             Err(e) => {
                 eprintln!("[llama-studio] failed to start router server: {e}");
-                self.chat
-                    .items
-                    .push(TranscriptItem::Error(format!("Failed to start router server: {e}")));
+                self.chat.items.push(TranscriptItem::Error(format!(
+                    "Failed to start router server: {e}"
+                )));
                 cx.notify();
             }
         }
+    }
+
+    fn restart_managed_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = llama_server::RouterConfig::default();
+        self.start_or_attach_server(window, cx, cfg, true);
     }
 
     fn wait_for_server_and_refresh(
@@ -348,13 +454,16 @@ impl LlamaStudioApp {
 
             _ = this.update_in(cx, |app, window, cx| {
                 if healthy {
-                    app.chat.items.push(TranscriptItem::Status("Router server is ready.".into()));
+                    app.chat
+                        .items
+                        .push(TranscriptItem::Status("Router server is ready.".into()));
                     app.chat.status = "Ready".into();
                     app.refresh_models(window, cx);
                 } else {
                     app.chat.status = "Server unavailable".into();
                     app.chat.items.push(TranscriptItem::Error(
-                        "llama-server did not become healthy within 60s. Check the terminal logs.".into(),
+                        "llama-server did not become healthy within 60s. Check the terminal logs."
+                            .into(),
                     ));
                     cx.notify();
                 }
@@ -443,6 +552,13 @@ impl LlamaStudioApp {
         if self.chat.running {
             return;
         }
+        if self.pending_server_restart {
+            self.chat.items.push(TranscriptItem::Status(
+                "A server restart is pending; wait for restart to complete before starting a new turn.".into(),
+            ));
+            cx.notify();
+            return;
+        }
         let Some(model) = self.model_select.read(cx).selected_value().cloned() else {
             self.chat.items.push(TranscriptItem::Error(
                 "No model selected — load models from the server and pick one.".into(),
@@ -456,21 +572,26 @@ impl LlamaStudioApp {
         self.settings.model = model.clone();
         self.settings.server_base_url = base_url.clone();
 
-        let Some((turn_id, mut rx)) = self.chat.start_turn(self.config_handle.clone(), base_url, model) else {
+        let Some((turn_id, mut rx)) =
+            self.chat
+                .start_turn(self.config_handle.clone(), base_url, model)
+        else {
             cx.notify();
             return;
         };
         self.active_turn_id = turn_id;
         self.persist_state();
 
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
 
         self.follow_transcript_bottom = true;
         self.scroll_transcript_to_bottom();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.next().await {
-                let should_chime = matches!(&event, AgentEvent::AssistantMessage(t) if !t.trim().is_empty());
+                let should_chime =
+                    matches!(&event, AgentEvent::AssistantMessage(t) if !t.trim().is_empty());
                 let _ = this.update_in(cx, |app, window, cx| {
                     if app.active_turn_id != turn_id {
                         return;
@@ -485,7 +606,7 @@ impl LlamaStudioApp {
                     cx.notify();
                 });
             }
-            _ = this.update_in(cx, |app, _window, cx| {
+            _ = this.update_in(cx, |app, window, cx| {
                 if app.active_turn_id != turn_id {
                     return;
                 }
@@ -499,6 +620,14 @@ impl LlamaStudioApp {
                     if app.follow_transcript_bottom {
                         app.scroll_transcript_to_bottom();
                     }
+                }
+                if app.pending_server_restart && !app.chat.running {
+                    app.pending_server_restart = false;
+                    app.chat.items.push(TranscriptItem::Status(
+                        "Restarting llama-server (approved earlier)...".into(),
+                    ));
+                    app.restart_managed_server(window, cx);
+                } else {
                     cx.notify();
                 }
             });
@@ -517,8 +646,29 @@ impl LlamaStudioApp {
         cx.notify();
     }
 
-    fn approve(&mut self, approved: bool, cx: &mut Context<Self>) {
+    fn approve(&mut self, approved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.chat.pending_approval_id.clone();
+        let is_restart = pending
+            .as_deref()
+            .is_some_and(|id| id.starts_with("restart_server:"));
         self.chat.resolve_approval(approved);
+        if approved && is_restart {
+            if self.chat.running {
+                self.pending_server_restart = true;
+                self.chat.items.push(TranscriptItem::Status(
+                    "llama-server restart approved; will restart after this turn finishes.".into(),
+                ));
+            } else {
+                self.chat.items.push(TranscriptItem::Status(
+                    "Restarting llama-server (user approved)...".into(),
+                ));
+                self.restart_managed_server(window, cx);
+            }
+        } else if !approved && is_restart {
+            self.chat.items.push(TranscriptItem::Status(
+                "llama-server restart denied.".into(),
+            ));
+        }
         cx.notify();
     }
 
@@ -527,7 +677,9 @@ impl LlamaStudioApp {
     }
 
     fn copy_transcript_item(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.chat.items.get(idx) else { return; };
+        let Some(item) = self.chat.items.get(idx) else {
+            return;
+        };
         let text = transcript_item_text(item);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         self.chat.status = "Copied message.".into();
@@ -549,6 +701,12 @@ impl LlamaStudioApp {
     fn new_chat(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.running {
             self.chat.request_cancel();
+        }
+        if self.pending_server_restart {
+            self.pending_server_restart = false;
+            self.chat.items.push(TranscriptItem::Status(
+                "Pending llama-server restart cleared with new session.".into(),
+            ));
         }
         // Ignore any late events from the previous turn.
         self.active_turn_id = self.active_turn_id.wrapping_add(1);
@@ -577,7 +735,11 @@ impl LlamaStudioApp {
             AgentEvent::AssistantMessage(text) => {
                 self.chat.finish_assistant(text);
             }
-            AgentEvent::ToolStarted { id: _, name, arguments } => {
+            AgentEvent::ToolStarted {
+                id: _,
+                name,
+                arguments,
+            } => {
                 let args_preview = arguments.chars().take(500).collect::<String>();
                 self.chat.items.push(TranscriptItem::Tool {
                     name,
@@ -620,7 +782,9 @@ impl LlamaStudioApp {
             AgentEvent::ApprovalRequested { id, command, cwd } => {
                 self.chat.pending_approval_id = Some(id);
                 self.chat.status = "Waiting for shell approval...".into();
-                self.chat.items.push(TranscriptItem::Approval { command, cwd });
+                self.chat
+                    .items
+                    .push(TranscriptItem::Approval { command, cwd });
             }
             AgentEvent::History(history) => {
                 self.chat.history = history;
@@ -633,7 +797,11 @@ impl LlamaStudioApp {
                     .as_ref()
                     .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
                 self.chat.clear_turn_state();
-                self.chat.status = if was_cancelled { "Cancelled".into() } else { "Ready".into() };
+                self.chat.status = if was_cancelled {
+                    "Cancelled".into()
+                } else {
+                    "Ready".into()
+                };
                 self.persist_state();
             }
             AgentEvent::StepTiming {
@@ -662,9 +830,15 @@ impl LlamaStudioApp {
 }
 
 impl LlamaStudioApp {
-    fn render_transcript_item(&self, idx: usize, item: &TranscriptItem, cx: &mut Context<Self>) -> AnyElement {
+    fn render_transcript_item(
+        &self,
+        idx: usize,
+        item: &TranscriptItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let collapsed = match item {
-            TranscriptItem::Reasoning { collapsed, .. } | TranscriptItem::Tool { collapsed, .. } => Some(*collapsed),
+            TranscriptItem::Reasoning { collapsed, .. }
+            | TranscriptItem::Tool { collapsed, .. } => Some(*collapsed),
             _ => None,
         };
 
@@ -678,10 +852,19 @@ impl LlamaStudioApp {
                 };
                 Some((label, rgb(0xa0a0a0)))
             }
-            TranscriptItem::Tool { name, summary, ok, collapsed, .. } => {
+            TranscriptItem::Tool {
+                name,
+                summary,
+                ok,
+                collapsed,
+                ..
+            } => {
                 let icon = if *collapsed { "▶" } else { "▼" };
                 let status = if *ok { "ok" } else { "error" };
-                Some((format!("{icon} Tool {name} ({status}): {summary}"), if *ok { rgb(0x7fbf7f) } else { rgb(0xff8a80) }))
+                Some((
+                    format!("{icon} Tool {name} ({status}): {summary}"),
+                    if *ok { rgb(0x7fbf7f) } else { rgb(0xff8a80) },
+                ))
             }
             _ => None,
         };
@@ -709,44 +892,119 @@ impl LlamaStudioApp {
                                 .text_xs()
                                 .text_color(rgb(0x9bb0c6))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)))
+                                .on_click(cx.listener(move |this, _, _w, cx| {
+                                    this.copy_transcript_item(idx, cx)
+                                }))
                                 .child("Copy"),
                         ),
                 )
                 .into_any_element(),
-            TranscriptItem::Assistant(t) => div().flex().flex_col().gap(px(4.))
-                .child(div().whitespace_normal().child(if t.is_empty() { "…".to_string() } else { t.clone() }))
+            TranscriptItem::Assistant(t) => div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().whitespace_normal().child(if t.is_empty() {
+                    "…".to_string()
+                } else {
+                    t.clone()
+                }))
                 .child(
                     div()
                         .id(("copy-assistant", idx))
                         .text_xs()
                         .text_color(rgb(0x888888))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)))
+                        .on_click(
+                            cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)),
+                        )
                         .child("Copy"),
                 )
                 .into_any_element(),
-            TranscriptItem::Status(t) => div().flex().items_start().gap(px(8.))
-                .child(div().flex_1().text_xs().text_color(rgb(0x888888)).child(format!("[status] {t}")))
-                .child(div().id(("copy-status", idx)).text_xs().text_color(rgb(0x777777)).cursor_pointer().on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx))).child("Copy"))
+            TranscriptItem::Status(t) => div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(0x888888))
+                        .child(format!("[status] {t}")),
+                )
+                .child(
+                    div()
+                        .id(("copy-status", idx))
+                        .text_xs()
+                        .text_color(rgb(0x777777))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)),
+                        )
+                        .child("Copy"),
+                )
                 .into_any_element(),
-            TranscriptItem::Error(t) => div().flex().items_start().gap(px(8.))
-                .child(div().flex_1().text_xs().text_color(rgb(0xff8a80)).child(format!("[error] {t}")))
-                .child(div().id(("copy-error", idx)).text_xs().text_color(rgb(0xaa7777)).cursor_pointer().on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx))).child("Copy"))
+            TranscriptItem::Error(t) => div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(0xff8a80))
+                        .child(format!("[error] {t}")),
+                )
+                .child(
+                    div()
+                        .id(("copy-error", idx))
+                        .text_xs()
+                        .text_color(rgb(0xaa7777))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)),
+                        )
+                        .child("Copy"),
+                )
                 .into_any_element(),
             TranscriptItem::Approval { command, cwd } => {
-                let mut d = div().flex().flex_col().gap(px(2.))
-                    .child(div().text_xs().text_color(rgb(0xffcc66)).child("[approval required] shell command"))
+                let mut d = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0xffcc66))
+                            .child("[approval required] shell command"),
+                    )
                     .child(div().text_xs().child(command.clone()));
                 if let Some(cwd) = cwd {
-                    d = d.child(div().text_xs().text_color(rgb(0xaaaaaa)).child(format!("cwd: {cwd}")));
+                    d = d.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0xaaaaaa))
+                            .child(format!("cwd: {cwd}")),
+                    );
                 }
-                d = d.child(div().id(("copy-approval", idx)).text_xs().text_color(rgb(0xaa9966)).cursor_pointer().on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx))).child("Copy"));
+                d = d.child(
+                    div()
+                        .id(("copy-approval", idx))
+                        .text_xs()
+                        .text_color(rgb(0xaa9966))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)),
+                        )
+                        .child("Copy"),
+                );
                 d.into_any_element()
             }
             TranscriptItem::Reasoning { text, collapsed } => {
                 let (label, color) = header.clone().unwrap();
-                let row = div().flex().items_center().gap(px(8.))
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .child(
                         div()
                             .id(("reasoning-toggle", idx))
@@ -754,7 +1012,10 @@ impl LlamaStudioApp {
                             .text_xs()
                             .text_color(color)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| { this.chat.toggle_collapsed(idx); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.chat.toggle_collapsed(idx);
+                                cx.notify();
+                            }))
                             .child(label),
                     )
                     .child(
@@ -763,7 +1024,9 @@ impl LlamaStudioApp {
                             .text_xs()
                             .text_color(rgb(0x888888))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)))
+                            .on_click(cx.listener(move |this, _, _w, cx| {
+                                this.copy_transcript_item(idx, cx)
+                            }))
                             .child("Copy"),
                     );
                 let mut block = div().flex().flex_col().gap(px(4.)).child(row);
@@ -779,9 +1042,18 @@ impl LlamaStudioApp {
                 }
                 block.into_any_element()
             }
-            TranscriptItem::Tool { name: _, summary: _, output, ok: _, collapsed } => {
+            TranscriptItem::Tool {
+                name: _,
+                summary: _,
+                output,
+                ok: _,
+                collapsed,
+            } => {
                 let (label, color) = header.clone().unwrap();
-                let row = div().flex().items_center().gap(px(8.))
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .child(
                         div()
                             .id(("tool-toggle", idx))
@@ -789,7 +1061,10 @@ impl LlamaStudioApp {
                             .text_xs()
                             .text_color(color)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| { this.chat.toggle_collapsed(idx); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.chat.toggle_collapsed(idx);
+                                cx.notify();
+                            }))
                             .child(label),
                     )
                     .child(
@@ -798,7 +1073,9 @@ impl LlamaStudioApp {
                             .text_xs()
                             .text_color(rgb(0x888888))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _w, cx| this.copy_transcript_item(idx, cx)))
+                            .on_click(cx.listener(move |this, _, _w, cx| {
+                                this.copy_transcript_item(idx, cx)
+                            }))
                             .child("Copy"),
                     );
                 let mut block = div().flex().flex_col().gap(px(4.)).child(row);
@@ -827,7 +1104,6 @@ impl LlamaStudioApp {
 
 impl Render for LlamaStudioApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-
         let shell_label = format!("Shell: {}", self.settings.shell_posture.label());
         let web_label = format!("Web: {}", self.settings.web_posture.label());
         let sandbox_on = self.settings.shell_sandbox;
@@ -975,7 +1251,7 @@ Set a model/server, pick a workspace, then ask something. Use the bottom toggles
                                         .bg(rgb(0x2e7d32))
                                         .text_xs()
                                         .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _w, cx| this.approve(true, cx)))
+                                        .on_click(cx.listener(|this, _, window, cx| this.approve(true, window, cx)))
                                         .child("Approve"),
                                 )
                                 .child(
@@ -987,7 +1263,7 @@ Set a model/server, pick a workspace, then ask something. Use the bottom toggles
                                         .bg(rgb(0x8b2c2c))
                                         .text_xs()
                                         .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _w, cx| this.approve(false, cx)))
+                                        .on_click(cx.listener(|this, _, window, cx| this.approve(false, window, cx)))
                                         .child("Reject"),
                                 ),
                         )

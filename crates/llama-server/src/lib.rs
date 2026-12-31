@@ -138,7 +138,12 @@ impl RouterServer {
     pub fn restart_with(&mut self, cfg: &RouterConfig) -> std::io::Result<()> {
         self.kill();
         *self = Self::spawn(cfg)?;
-        wait_healthy_child(&mut self.child, &cfg.host, cfg.port, Duration::from_secs(120))
+        wait_healthy_child(
+            &mut self.child,
+            &cfg.host,
+            cfg.port,
+            Duration::from_secs(120),
+        )
     }
 
     /// Poll until `/health` returns 200 or timeout / process exit.

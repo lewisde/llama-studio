@@ -39,7 +39,12 @@ struct SearxResult {
 }
 
 fn fail(name: &str, summary: &str, content: String) -> ToolResult {
-    ToolResult { ok: false, name: name.into(), summary: summary.into(), content }
+    ToolResult {
+        ok: false,
+        name: name.into(),
+        summary: summary.into(),
+        content,
+    }
 }
 
 /// Run a SearXNG search. `base_url` may include no trailing slash
@@ -48,12 +53,22 @@ pub async fn search(arguments: &str, base_url: Option<&str>) -> ToolResult {
     const NAME: &str = "web_search";
     let args: SearchArgs = match serde_json::from_str(arguments) {
         Ok(a) => a,
-        Err(err) => return fail(NAME, "web_search: invalid arguments", format!("error: invalid arguments: {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                "web_search: invalid arguments",
+                format!("error: invalid arguments: {err}"),
+            );
+        }
     };
 
     let query = args.query.trim();
     if query.is_empty() {
-        return fail(NAME, "web_search: empty query", "error: query must not be empty".into());
+        return fail(
+            NAME,
+            "web_search: empty query",
+            "error: query must not be empty".into(),
+        );
     }
     let Some(base_url) = base_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return fail(
@@ -66,23 +81,47 @@ pub async fn search(arguments: &str, base_url: Option<&str>) -> ToolResult {
     let base_with_slash = format!("{base}/");
     let parsed = match url::Url::parse(&base_with_slash) {
         Ok(u) => u,
-        Err(err) => return fail(NAME, "web_search: invalid base url", format!("error: invalid SearXNG base URL '{base}': {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                "web_search: invalid base url",
+                format!("error: invalid SearXNG base URL '{base}': {err}"),
+            );
+        }
     };
     if !matches!(parsed.scheme(), "http" | "https") {
-        return fail(NAME, "web_search: unsupported url scheme", "error: SearXNG base URL must be http/https".into());
+        return fail(
+            NAME,
+            "web_search: unsupported url scheme",
+            "error: SearXNG base URL must be http/https".into(),
+        );
     }
 
-    let max_results = args.max_results.unwrap_or(DEFAULT_MAX_RESULTS).min(MAX_MAX_RESULTS);
+    let max_results = args
+        .max_results
+        .unwrap_or(DEFAULT_MAX_RESULTS)
+        .min(MAX_MAX_RESULTS);
     // Join against a base that ends with '/' so `.../searxng` becomes `.../searxng/search`.
     let mut url = match parsed.join("search") {
         Ok(u) => u,
-        Err(err) => return fail(NAME, "web_search: invalid base url", format!("error: {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                "web_search: invalid base url",
+                format!("error: {err}"),
+            );
+        }
     };
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", query);
         pairs.append_pair("format", "json");
-        if let Some(cat) = args.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cat) = args
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             pairs.append_pair("categories", cat);
         }
     }
@@ -95,17 +134,35 @@ pub async fn search(arguments: &str, base_url: Option<&str>) -> ToolResult {
         .build()
     {
         Ok(c) => c,
-        Err(err) => return fail(NAME, "web_search: client error", format!("error: failed to build HTTP client: {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                "web_search: client error",
+                format!("error: failed to build HTTP client: {err}"),
+            );
+        }
     };
 
     let response = match client.get(url.clone()).send().await {
         Ok(r) => r,
-        Err(err) => return fail(NAME, "web_search: request failed", format!("error: request to {base} failed: {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                "web_search: request failed",
+                format!("error: request to {base} failed: {err}"),
+            );
+        }
     };
     let status = response.status();
     let (bytes, truncated) = match read_bytes_capped(response, MAX_RESPONSE_BYTES).await {
         Ok(v) => v,
-        Err(err) => return fail(NAME, &format!("web_search: read failed ({status})"), format!("error: failed to read response body: {err}")),
+        Err(err) => {
+            return fail(
+                NAME,
+                &format!("web_search: read failed ({status})"),
+                format!("error: failed to read response body: {err}"),
+            );
+        }
     };
     let body = String::from_utf8_lossy(&bytes).to_string();
     if !status.is_success() {
@@ -116,15 +173,29 @@ pub async fn search(arguments: &str, base_url: Option<&str>) -> ToolResult {
             ""
         };
         let snippet: String = detail.chars().take(1200).collect();
-        return fail(NAME, &format!("web_search: HTTP {status}"), format!("error: SearXNG returned {status}{hint}\n{snippet}"));
+        return fail(
+            NAME,
+            &format!("web_search: HTTP {status}"),
+            format!("error: SearXNG returned {status}{hint}\n{snippet}"),
+        );
     }
 
     let parsed_resp: SearxResponse = match serde_json::from_slice(&bytes) {
         Ok(r) => r,
         Err(err) => {
             let snippet: String = body.chars().take(500).collect();
-            let trunc_note = if truncated { " (response was truncated)" } else { "" };
-            return fail(NAME, "web_search: bad JSON response", format!("error: could not parse SearXNG JSON response{trunc_note}: {err}\nbody: {snippet}"));
+            let trunc_note = if truncated {
+                " (response was truncated)"
+            } else {
+                ""
+            };
+            return fail(
+                NAME,
+                "web_search: bad JSON response",
+                format!(
+                    "error: could not parse SearXNG JSON response{trunc_note}: {err}\nbody: {snippet}"
+                ),
+            );
         }
     };
 
@@ -146,7 +217,13 @@ pub async fn search(arguments: &str, base_url: Option<&str>) -> ToolResult {
             let cut: String = snippet.chars().take(DEFAULT_SNIPPET_CHARS).collect();
             snippet = format!("{cut}…");
         }
-        let entry = format!("{}. {} <{}>\n{}\n\n", shown + 1, r.title.trim(), r.url, snippet);
+        let entry = format!(
+            "{}. {} <{}>\n{}\n\n",
+            shown + 1,
+            r.title.trim(),
+            r.url,
+            snippet
+        );
         if total + entry.chars().count() > DEFAULT_TOTAL_CHARS && shown > 0 {
             out.push_str("[truncated]\n");
             break;

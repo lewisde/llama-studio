@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -39,7 +39,10 @@ pub async fn run_with_cancel(
     let args: ShellArgs = match serde_json::from_str(arguments) {
         Ok(a) => a,
         Err(err) => {
-            return fail("shell: invalid arguments", format!("error: invalid arguments: {err}"));
+            return fail(
+                "shell: invalid arguments",
+                format!("error: invalid arguments: {err}"),
+            );
         }
     };
 
@@ -53,7 +56,10 @@ pub async fn run_with_cancel(
         Err(msg) => return fail("shell: invalid cwd", msg),
     };
 
-    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+    let timeout_ms = args
+        .timeout_ms
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     let timeout = Duration::from_millis(timeout_ms);
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c")
@@ -69,7 +75,12 @@ pub async fn run_with_cancel(
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(err) => return fail("shell: failed to start", format!("error: failed to start command: {err}")),
+        Err(err) => {
+            return fail(
+                "shell: failed to start",
+                format!("error: failed to start command: {err}"),
+            );
+        }
     };
 
     #[cfg(unix)]
@@ -121,8 +132,10 @@ pub async fn run_with_cancel(
         err_task.abort();
     }
 
-    let stdout = String::from_utf8_lossy(&stdout_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
-    let stderr = String::from_utf8_lossy(&stderr_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
+    let stdout =
+        String::from_utf8_lossy(&stdout_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
+    let stderr =
+        String::from_utf8_lossy(&stderr_buf.lock().unwrap_or_else(|e| e.into_inner())).to_string();
 
     let mut combined = String::new();
     if !stdout.is_empty() {
@@ -162,7 +175,11 @@ pub async fn run_with_cancel(
                 ok: false,
                 name: "shell".into(),
                 summary: format!("shell: timed out after {timeout_ms}ms"),
-                content: if combined.is_empty() { prefix } else { format!("{prefix}\n{combined}") },
+                content: if combined.is_empty() {
+                    prefix
+                } else {
+                    format!("{prefix}\n{combined}")
+                },
             }
         }
         Exit::Cancelled => ToolResult {
@@ -175,12 +192,20 @@ pub async fn run_with_cancel(
                 format!("error: command cancelled by user\n{combined}")
             },
         },
-        Exit::WaitError(err) => fail("shell: wait failed", format!("error: failed waiting for command: {err}")),
+        Exit::WaitError(err) => fail(
+            "shell: wait failed",
+            format!("error: failed waiting for command: {err}"),
+        ),
     }
 }
 
 fn fail(summary: &str, content: String) -> ToolResult {
-    ToolResult { ok: false, name: "shell".into(), summary: summary.into(), content }
+    ToolResult {
+        ok: false,
+        name: "shell".into(),
+        summary: summary.into(),
+        content,
+    }
 }
 
 /// Kill the shell's process group (so grandchildren die too) and reap `sh`.
@@ -223,7 +248,11 @@ fn resolve_cwd(root: &Path, cwd: Option<&str>, sandbox: bool) -> Result<PathBuf,
         return Ok(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()));
     };
     let requested = PathBuf::from(cwd);
-    let joined = if requested.is_absolute() { requested } else { root.join(requested) };
+    let joined = if requested.is_absolute() {
+        requested
+    } else {
+        root.join(requested)
+    };
     let resolved = match joined.canonicalize() {
         Ok(p) => p,
         // With the sandbox off, a path need not exist or canonicalize.
@@ -231,7 +260,9 @@ fn resolve_cwd(root: &Path, cwd: Option<&str>, sandbox: bool) -> Result<PathBuf,
         Err(_) => joined,
     };
     if sandbox {
-        let root = root.canonicalize().map_err(|e| format!("error: invalid workspace root: {e}"))?;
+        let root = root
+            .canonicalize()
+            .map_err(|e| format!("error: invalid workspace root: {e}"))?;
         if !resolved.starts_with(&root) {
             return Err("error: cwd must be inside the workspace root".into());
         }
@@ -245,7 +276,10 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn unique_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("llama-studio-shell-test-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "llama-studio-shell-test-{tag}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -269,7 +303,8 @@ mod tests {
     #[tokio::test]
     async fn background_child_does_not_block_past_timeout() {
         let dir = unique_dir("bg");
-        let args = serde_json::json!({"command": "sleep 5 & echo started", "timeout_ms": 500}).to_string();
+        let args =
+            serde_json::json!({"command": "sleep 5 & echo started", "timeout_ms": 500}).to_string();
         let t0 = std::time::Instant::now();
         // Note timeout_ms=500 is clamped to MIN_TIMEOUT_MS (1s), and `sh` exits
         // immediately; the pipe grace period keeps total time well under sleep 5.
@@ -287,7 +322,8 @@ mod tests {
         let args = serde_json::json!({
             "command": format!("(sleep 2 && touch {}) & sleep 30", marker.display()),
             "timeout_ms": 1200
-        }).to_string();
+        })
+        .to_string();
         let t0 = std::time::Instant::now();
         let res = run(&args, &dir, true).await;
         let elapsed = t0.elapsed();
@@ -296,7 +332,10 @@ mod tests {
         assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
         // If the subshell/background child survived, it would touch the marker at t+2s.
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert!(!marker.exists(), "background child survived process-group kill");
+        assert!(
+            !marker.exists(),
+            "background child survived process-group kill"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

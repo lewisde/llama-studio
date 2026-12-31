@@ -50,7 +50,10 @@ pub async fn fetch(arguments: &str) -> ToolResult {
         };
     }
 
-    let max_chars = args.max_chars.unwrap_or(DEFAULT_MAX_CHARS).min(MAX_MAX_CHARS);
+    let max_chars = args
+        .max_chars
+        .unwrap_or(DEFAULT_MAX_CHARS)
+        .min(MAX_MAX_CHARS);
     let client = match reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(20))
@@ -166,7 +169,8 @@ pub async fn fetch(arguments: &str) -> ToolResult {
 
     let ok = status.is_success();
     let summary = format!("web_fetch: {status}");
-    let content = format!("url: {parsed}\nstatus: {status}\ncontent_type: {content_type}\n\n{body}");
+    let content =
+        format!("url: {parsed}\nstatus: {status}\ncontent_type: {content_type}\n\n{body}");
     ToolResult {
         ok,
         name: "web_fetch".into(),
@@ -200,10 +204,11 @@ async fn validate_public_http_url(url: &url::Url) -> Result<(), String> {
     }
 
     let port = url.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::task::spawn_blocking(move || format!("{host_lower}:{port}").to_socket_addrs())
-        .await
-        .map_err(|e| format!("error: failed to resolve host: {e}"))?
-        .map_err(|e| format!("error: failed to resolve host: {e}"))?;
+    let addrs =
+        tokio::task::spawn_blocking(move || format!("{host_lower}:{port}").to_socket_addrs())
+            .await
+            .map_err(|e| format!("error: failed to resolve host: {e}"))?
+            .map_err(|e| format!("error: failed to resolve host: {e}"))?;
 
     let mut saw_any = false;
     for addr in addrs {
@@ -223,8 +228,10 @@ async fn validate_public_http_url(url: &url::Url) -> Result<(), String> {
 }
 
 fn is_blocked_hostname(host: &str) -> bool {
-    matches!(host, "localhost" | "localhost.localdomain" | "metadata.google.internal")
-        || host.ends_with(".localhost")
+    matches!(
+        host,
+        "localhost" | "localhost.localdomain" | "metadata.google.internal"
+    ) || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
         || host.ends_with(".home.arpa")

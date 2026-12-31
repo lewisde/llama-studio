@@ -20,5 +20,8 @@ fn wait_healthy_times_out_quickly() {
     let err = llama_server::wait_healthy("127.0.0.1", 9, Duration::from_millis(700)).unwrap_err();
     let elapsed = start.elapsed();
     assert!(err.kind() == std::io::ErrorKind::TimedOut || err.to_string().contains("healthy"));
-    assert!(elapsed < Duration::from_secs(3), "wait_healthy should not hang: {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "wait_healthy should not hang: {elapsed:?}"
+    );
 }

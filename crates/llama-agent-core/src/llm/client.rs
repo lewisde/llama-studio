@@ -46,35 +46,56 @@ impl LlmClient {
 
     pub async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         let fut = async {
-            let resp = self.http.get(self.url("/models")).send().await.map_err(|e| LlmError::Http(e.to_string()))?;
+            let resp = self
+                .http
+                .get(self.url("/models"))
+                .send()
+                .await
+                .map_err(|e| LlmError::Http(e.to_string()))?;
             let status = resp.status();
-            let (bytes, truncated) = read_bytes_capped(resp, 4 * 1024 * 1024).await.map_err(|e| LlmError::Http(e.to_string()))?;
+            let (bytes, truncated) = read_bytes_capped(resp, 4 * 1024 * 1024)
+                .await
+                .map_err(|e| LlmError::Http(e.to_string()))?;
             let body = String::from_utf8_lossy(&bytes).to_string();
             if !status.is_success() {
                 let msg = extract_error_message(&body);
-                return Err(LlmError::Status { status: status.as_u16(), body: msg });
+                return Err(LlmError::Status {
+                    status: status.as_u16(),
+                    body: msg,
+                });
             }
             if truncated {
                 return Err(LlmError::Http("models response exceeded size limit".into()));
             }
-            let parsed: ModelsResponse = serde_json::from_str(&body).map_err(|e| LlmError::Http(format!("invalid /models JSON: {e}")))?;
+            let parsed: ModelsResponse = serde_json::from_str(&body)
+                .map_err(|e| LlmError::Http(format!("invalid /models JSON: {e}")))?;
             // Dedupe: prefer preset entries over cache-discovered duplicates.
             let mut out: Vec<String> = Vec::new();
             let mut seen_exact = std::collections::HashSet::new();
             let mut seen_norm = std::collections::HashSet::new();
             // First pass: presets.
             for m in &parsed.data {
-                if m.source.as_deref() != Some("preset") { continue; }
-                if !seen_exact.insert(m.id.clone()) { continue; }
+                if m.source.as_deref() != Some("preset") {
+                    continue;
+                }
+                if !seen_exact.insert(m.id.clone()) {
+                    continue;
+                }
                 seen_norm.insert(normalize_model_id_for_dedupe(&m.id));
                 out.push(m.id.clone());
             }
             // Second pass: non-presets (cache/etc), skipping normalized duplicates.
             for m in &parsed.data {
-                if m.source.as_deref() == Some("preset") { continue; }
-                if !seen_exact.insert(m.id.clone()) { continue; }
+                if m.source.as_deref() == Some("preset") {
+                    continue;
+                }
+                if !seen_exact.insert(m.id.clone()) {
+                    continue;
+                }
                 let norm = normalize_model_id_for_dedupe(&m.id);
-                if !seen_norm.insert(norm) { continue; }
+                if !seen_norm.insert(norm) {
+                    continue;
+                }
                 out.push(m.id.clone());
             }
             Ok(out)
@@ -253,5 +274,8 @@ struct ModelEntry {
 fn normalize_model_id_for_dedupe(id: &str) -> String {
     let lower = id.to_ascii_lowercase();
     let without_gguf = lower.replace("gguf", "");
-    without_gguf.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    without_gguf
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
 }
