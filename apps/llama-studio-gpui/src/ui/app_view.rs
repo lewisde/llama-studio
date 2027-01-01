@@ -6,6 +6,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::select::{Select, SelectEvent, SelectState};
 
 use llama_agent_core::agent::runtime::{AgentConfig, AgentEvent};
@@ -163,7 +164,9 @@ pub struct LlamaStudioApp {
     /// Last turn id seen by the UI event pump.
     active_turn_id: u64,
     /// Restart requested by the agent and approved by the user, deferred until turn end.
-    pending_server_restart: bool,
+    pub pending_server_restart: bool,
+    /// Model/session key currently loaded in `chat` (None = legacy/default scratch session).
+    pub active_session_key: Option<String>,
 }
 
 impl Drop for LlamaStudioApp {
@@ -175,11 +178,43 @@ impl Drop for LlamaStudioApp {
 }
 
 impl LlamaStudioApp {
-    fn persistence_path() -> PathBuf {
+    fn sessions_dir() -> PathBuf {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".local/share/llama-studio/sessions")
+    }
+
+    fn legacy_persistence_path() -> PathBuf {
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".local/share/llama-studio/session-default.json")
+    }
+
+    fn sanitize_session_key(model: &str) -> String {
+        let mut out: String = model
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if out.is_empty() {
+            out = "default".to_string();
+        }
+        // keep filenames reasonably short/stable
+        if out.len() > 120 {
+            out.truncate(120);
+        }
+        out
+    }
+
+    fn session_path_for_model(model: &str) -> PathBuf {
+        Self::sessions_dir().join(format!("{}.json", Self::sanitize_session_key(model)))
     }
 
     fn load_persisted_state(path: &PathBuf) -> Option<PersistedChatState> {
@@ -187,12 +222,17 @@ impl LlamaStudioApp {
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn persist_state(&self) {
-        let path = Self::persistence_path();
+    fn save_state_to_path(path: &PathBuf, state: &PersistedChatState) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let state = PersistedChatState {
+        if let Ok(bytes) = serde_json::to_vec_pretty(state) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+
+    fn current_state(&self) -> PersistedChatState {
+        PersistedChatState {
             history: self.chat.history.clone(),
             items: self
                 .chat
@@ -200,10 +240,22 @@ impl LlamaStudioApp {
                 .iter()
                 .map(PersistedTranscriptItem::from)
                 .collect(),
-        };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
-            let _ = std::fs::write(path, bytes);
         }
+    }
+
+    fn persist_state(&self) {
+        let path = if let Some(model) = &self.active_session_key {
+            Self::session_path_for_model(model)
+        } else {
+            // Backward-compat for pre-model-selection state.
+            Self::legacy_persistence_path()
+        };
+        Self::save_state_to_path(&path, &self.current_state());
+    }
+
+    fn load_state_for_model(model: &str) -> Option<PersistedChatState> {
+        let path = Self::session_path_for_model(model);
+        Self::load_persisted_state(&path)
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -218,14 +270,10 @@ impl LlamaStudioApp {
         cx.subscribe_in(
             &model_select,
             window,
-            |this, _sel, event: &SelectEvent<Vec<String>>, _window, cx| {
+            |this, _sel, event: &SelectEvent<Vec<String>>, window, cx| {
                 if let SelectEvent::Confirm(Some(model)) = event {
                     let model = model.clone();
-                    this.settings.model = model.clone();
-                    this.chat
-                        .items
-                        .push(TranscriptItem::Status(format!("Model: {model}")));
-                    cx.notify();
+                    this.switch_model_session(model, window, cx);
                 }
             },
         )
@@ -263,7 +311,7 @@ impl LlamaStudioApp {
                     Some(url.to_string())
                 }
             },
-            // Single conversation per app run; stable id maps to one slot file.
+            // Per-model session id is set when a model is selected/loaded.
             slot_cache: Some(llama_agent_core::llm::slots::SlotCache {
                 save_dir: llama_agent_core::llm::slots::default_save_dir(),
                 session_id: "default".to_string(),
@@ -272,11 +320,30 @@ impl LlamaStudioApp {
         }));
 
         let mut chat = ChatViewState::default();
-        if let Some(saved) = Self::load_persisted_state(&Self::persistence_path()) {
+        let mut active_session_key = None;
+        // Restore previous session. If a model was previously selected, prefer its per-model session.
+        let restored = if !settings.model.trim().is_empty() {
+            let model = settings.model.trim().to_string();
+            active_session_key = Some(model.clone());
+            Self::load_state_for_model(&model)
+        } else {
+            Self::load_persisted_state(&Self::legacy_persistence_path())
+        };
+        if let Some(saved) = restored {
             chat.history = saved.history;
             chat.items = saved.items.into_iter().map(TranscriptItem::from).collect();
             if !chat.items.is_empty() {
-                chat.status = "Restored previous session.".into();
+                chat.status = if let Some(m) = &active_session_key {
+                    format!("Restored session for {m}.")
+                } else {
+                    "Restored previous session.".into()
+                };
+            }
+        }
+        if let Some(model) = &active_session_key {
+            let mut cfg = config_handle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = &mut cfg.slot_cache {
+                slot.session_id = model.clone();
             }
         }
 
@@ -293,6 +360,7 @@ impl LlamaStudioApp {
             follow_transcript_bottom: true,
             active_turn_id: 0,
             pending_server_restart: false,
+            active_session_key,
         }
     }
 
@@ -309,6 +377,90 @@ impl LlamaStudioApp {
             "Shell posture: {}",
             self.settings.shell_posture.label()
         )));
+    }
+
+    fn switch_model_session(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return;
+        }
+        if self.active_session_key.as_deref() == Some(model.as_str()) {
+            self.settings.model = model.clone();
+            let mut cfg = self.config_handle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = &mut cfg.slot_cache {
+                slot.session_id = model.clone();
+            }
+            self.model_select.update(cx, |sel, cx| {
+                sel.set_selected_value(&model, window, cx);
+            });
+            return;
+        }
+
+        // Don't switch the visible/history context mid-turn; keep the prior model selected.
+        if self.chat.running || self.chat.pending_approval_id.is_some() {
+            self.chat.items.push(TranscriptItem::Status(format!(
+                "Finish or stop the current turn before switching to model '{model}'."
+            )));
+            if let Some(current) = self.active_session_key.clone() {
+                self.model_select.update(cx, |sel, cx| {
+                    sel.set_selected_value(&current, window, cx);
+                });
+            }
+            cx.notify();
+            return;
+        }
+
+        // Persist current session under its current key before switching.
+        let previous_was_legacy = self.active_session_key.is_none();
+        let previous_state = self.current_state();
+        self.persist_state();
+
+        // Load target model session. If migrating from legacy unnamed session and no
+        // per-model session exists yet, carry the current context forward to this model.
+        let loaded = Self::load_state_for_model(&model);
+        let mut chat = ChatViewState::default();
+        let mut carried_legacy = false;
+        if let Some(saved) = loaded {
+            chat.history = saved.history;
+            chat.items = saved.items.into_iter().map(TranscriptItem::from).collect();
+        } else if previous_was_legacy
+            && (!previous_state.history.is_empty() || !previous_state.items.is_empty())
+        {
+            chat.history = previous_state.history;
+            chat.items = previous_state
+                .items
+                .into_iter()
+                .map(TranscriptItem::from)
+                .collect();
+            carried_legacy = true;
+        }
+        if chat.items.is_empty() {
+            chat.status = format!("New session for {model}.");
+        } else if carried_legacy {
+            chat.status = format!("Carried existing session into {model}.");
+        } else {
+            chat.status = format!("Loaded session for {model}.");
+        }
+        chat.workspace_root = self.chat.workspace_root.clone();
+
+        self.chat = chat;
+        self.active_session_key = Some(model.clone());
+        self.settings.model = model.clone();
+        self.model_select.update(cx, |sel, cx| {
+            sel.set_selected_value(&model, window, cx);
+        });
+
+        let mut cfg = self.config_handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = &mut cfg.slot_cache {
+            slot.session_id = model.clone();
+        }
+        drop(cfg);
+
+        // Persist immediately so the per-model file exists after first switch.
+        self.persist_state();
+        self.follow_transcript_bottom = true;
+        self.scroll_transcript_to_bottom();
+        cx.notify();
     }
 
     fn toggle_sandbox(&mut self) {
@@ -509,17 +661,19 @@ impl LlamaStudioApp {
                             .collect();
                         app.chat.status = format!("Loaded {} model(s)", models.len());
                         let previous = app.model_select.read(cx).selected_value().cloned();
+                        let active = app.active_session_key.clone();
                         app.model_select.update(cx, |sel, cx| {
                             sel.set_items(models.clone(), window, cx);
                         });
                         let next = previous
                             .filter(|p| models.iter().any(|m| m == p))
+                            .or(active.filter(|p| models.iter().any(|m| m == p)))
                             .or_else(|| models.first().cloned());
                         if let Some(next) = next {
                             app.model_select.update(cx, |sel, cx| {
                                 sel.set_selected_value(&next, window, cx);
                             });
-                            app.settings.model = next;
+                            app.switch_model_session(next, window, cx);
                         } else {
                             app.settings.model.clear();
                         }
@@ -546,6 +700,21 @@ impl LlamaStudioApp {
             });
         })
         .detach();
+    }
+
+    fn request_server_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.running {
+            self.chat.items.push(TranscriptItem::Error(
+                "Refused to restart llama-server while a turn is actively running. Stop the turn first.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        self.chat.items.push(TranscriptItem::Status(
+            "Restarting llama-server (manual request)...".into(),
+        ));
+        self.restart_managed_server(window, cx);
+        cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -698,6 +867,78 @@ impl LlamaStudioApp {
         cx.notify();
     }
 
+    fn delete_saved_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.active_session_key.clone() else {
+            self.chat.items.push(TranscriptItem::Status(
+                "No active model session to delete.".into(),
+            ));
+            cx.notify();
+            return;
+        };
+        if self.chat.running || self.chat.pending_approval_id.is_some() {
+            self.chat.items.push(TranscriptItem::Status(
+                "Finish or stop the current turn before deleting this model session.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        let path = Self::session_path_for_model(&model);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                self.chat.items.push(TranscriptItem::Error(format!(
+                    "Failed to delete saved session for {model}: {e}"
+                )));
+                cx.notify();
+                return;
+            }
+        }
+        self.active_turn_id = self.active_turn_id.wrapping_add(1);
+        self.chat.clear_turn_state();
+        self.chat.items.clear();
+        self.chat.history.clear();
+        self.chat.timing_label = None;
+        self.chat.status = format!("Deleted saved session for {model}.");
+        self.follow_transcript_bottom = true;
+        self.persist_state(); // recreate empty per-model session file
+        cx.notify();
+    }
+
+    fn reload_saved_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.active_session_key.clone() else {
+            self.chat.items.push(TranscriptItem::Status(
+                "No active model session to reload.".into(),
+            ));
+            cx.notify();
+            return;
+        };
+        if self.chat.running || self.chat.pending_approval_id.is_some() {
+            self.chat.items.push(TranscriptItem::Status(
+                "Finish or stop the current turn before reloading this model session.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        let mut chat = ChatViewState::default();
+        if let Some(saved) = Self::load_state_for_model(&model) {
+            chat.history = saved.history;
+            chat.items = saved.items.into_iter().map(TranscriptItem::from).collect();
+            chat.status = if chat.items.is_empty() {
+                format!("Reloaded empty session for {model}.")
+            } else {
+                format!("Reloaded saved session for {model}.")
+            };
+        } else {
+            chat.status = format!("No saved session file for {model}.");
+        }
+        chat.workspace_root = self.chat.workspace_root.clone();
+        self.chat = chat;
+        self.follow_transcript_bottom = true;
+        self.scroll_transcript_to_bottom();
+        cx.notify();
+    }
+
     fn new_chat(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.running {
             self.chat.request_cancel();
@@ -714,7 +955,11 @@ impl LlamaStudioApp {
         self.chat.items.clear();
         self.chat.history.clear();
         self.chat.timing_label = None;
-        self.chat.status = "New session".into();
+        self.chat.status = if let Some(model) = &self.active_session_key {
+            format!("New session for {model}.")
+        } else {
+            "New session".into()
+        };
         self.follow_transcript_bottom = true;
         self.persist_state();
         cx.notify();
@@ -1114,12 +1359,125 @@ impl Render for LlamaStudioApp {
         let models_loading = self.models_loading;
         let timing_label = self.chat.timing_label.clone();
 
+        let view = cx.entity().downgrade();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(0x1e1e1e))
             .text_color(rgb(0xd4d4d4))
+            .context_menu({
+                let view = view.clone();
+                move |menu, _window, _cx| {
+                    let model = {
+                        // menu is built fresh; we can't read live state here except via captured clones.
+                        // Use static labels; actions operate on current live state.
+                        "current model".to_string()
+                    };
+                    let _ = model;
+                    menu.item(PopupMenuItem::label("Model"))
+                        .item(PopupMenuItem::new("Shell posture: toggle Ask/Auto").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.cycle_shell();
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Web posture: toggle Off/Fetch/Search").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.cycle_web();
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Sandbox: toggle On/Off").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.toggle_sandbox();
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Workspace... (not implemented)").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.chat.items.push(TranscriptItem::Status(
+                                        "Workspace picker not implemented yet.".into(),
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .separator()
+                        .item(PopupMenuItem::label("Session (current model)"))
+                        .item(PopupMenuItem::new("New chat").on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                _ = view.update(cx, |this, cx| this.new_chat(window, cx));
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Copy transcript").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| this.copy_transcript(cx));
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Reload saved session").on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                _ = view.update(cx, |this, cx| this.reload_saved_session(window, cx));
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Delete saved session").on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                _ = view.update(cx, |this, cx| this.delete_saved_session(window, cx));
+                            }
+                        }))
+                        .separator()
+                        .item(PopupMenuItem::label("Server / Settings"))
+                        .item(PopupMenuItem::new("Sync models").on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                _ = view.update(cx, |this, cx| this.refresh_models(window, cx));
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Server endpoint... (use top bar)").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.chat.items.push(TranscriptItem::Status(
+                                        "Server endpoint is editable in the top bar.".into(),
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Restart server (gated)").on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                _ = view.update(cx, |this, cx| this.request_server_restart(window, cx));
+                            }
+                        }))
+                        .item(PopupMenuItem::new("Edit model config... (not implemented)").on_click({
+                            let view = view.clone();
+                            move |_, _window, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.chat.items.push(TranscriptItem::Status(
+                                        "Model config editor not implemented yet (edit router/models preset manually).".into(),
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                }
+            })
             .child(
                 div()
                     .h(px(44.))
